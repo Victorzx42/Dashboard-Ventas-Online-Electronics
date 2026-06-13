@@ -1,4 +1,3 @@
-Markdown
 # 🚀 Pipeline ELT en GCP: Análisis Global de Ventas (Modelo Contoso)
 
 ## 📌 Descripción del Proyecto
@@ -17,84 +16,98 @@ El flujo de datos se diseñó aplicando buenas prácticas de ingeniería y anál
 * **Data Warehouse:** Google BigQuery (Standard SQL)
 * **Visualización (BI):** Looker Studio (Data Studio)
 
-
-
 ---
 
 ## ⚙️ Fases del Desarrollo
 
 ### 1. Extracción y Almacenamiento (Data Lake)
 Se ingirieron los datos crudos en formato CSV (tabla de hechos y dimensiones) dentro de un bucket de **Cloud Storage** simulando un entorno de producción:
-`gs://[TU_BUCKET]/raw/FactOnlineSales.csv`
+`gs://bucket-proyecto-sprint1/raw/FactOnlineSales.csv`
 
 ### 2. Limpieza y Transformación Distribuida (PySpark)
-Para garantizar la escalabilidad ante millones de registros, se provisionó un clúster en **Dataproc** (1 Master, 2 Workers). Mediante un script de PySpark, se filtraron las transacciones inconsistentes y se cargó la data limpia directamente a BigQuery mediante su conector nativo.
-
+Para garantizar la escalabilidad ante millones de registros, se provisionó un clúster en **Dataproc** (1 Master, 2 Workers). Mediante un script automatizado en PySpark, se procesó la tabla de hechos para filtrar las transacciones inconsistentes (cantidades menores o iguales a cero) y se ejecutó la ingesta directa hacia el Data Warehouse aprovechando el conector nativo de BigQuery.
 ```python
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col
 
-# Inicialización con el conector de BigQuery
 spark = SparkSession.builder \
     .appName("ETL-Ventas-Online") \
-    .config("spark.jars.packages", "com.google.cloud.spark:spark-bigquery-with-dependencies_2.12:0.30.0") \
     .getOrCreate()
 
-spark.conf.set("temporaryGcsBucket", "tu-bucket-temporal")
+bucket_temporal = "bucket-proyecto-sprint1"
+spark.conf.set("temporaryGcsBucket", bucket_temporal)
 
-# Lectura desde GCS y limpieza
-df_ventas = spark.read.csv("gs://tu-bucket/raw/FactOnlineSales.csv", header=True, inferSchema=True)
+path_gcs = "gs://bucket-proyecto-sprint1/raw/FactOnlineSales.csv"
+df_ventas = spark.read.csv(path_gcs, header=True, inferSchema=True)
+
 df_limpio = df_ventas.filter(col("SalesQuantity") > 0)
 
-# Escritura directa en BigQuery
 df_limpio.write \
     .format("bigquery") \
-    .option("table", "tu_proyecto.CONTOSO.fact_online_sales_pyspark") \
+    .option("table", "personal-projects-497114.CONTOSO.fact_online_sales") \
     .mode("overwrite") \
     .save()
-3. Modelado Analítico en el Data Warehouse (BigQuery)
-Se implementó un modelo Copo de Nieve (Snowflake) que posteriormente fue aplanado en una Vista OBT (One Big Table). Esta decisión técnica delega el procesamiento pesado (JOINs) a BigQuery, optimizando los tiempos de carga en la herramienta de BI.
 
-Además, se manejaron los valores huérfanos utilizando COALESCE para mantener la integridad visual del negocio:
+print("¡Pipeline ejecutado con éxito en el clúster real!")
+```
 
-SQL
-CREATE OR REPLACE VIEW `tu_proyecto.CONTOSO.ventas_online` AS
-SELECT 
-  f.*, 
-  d.CalendarYear, 
-  g.CityName, 
-  g.RegionCountryName, 
-  c.Gender, 
-  c.FirstName, 
-  c.LastName,
-  p.ProductName, 
-  COALESCE(s.ProductSubcategoryName, 'Sin Subcategoría') AS ProductSubcategoryName, 
-  COALESCE(ca.ProductCategoryName, 'Sin Categoría') AS ProductCategoryName
-FROM `tu_proyecto.CONTOSO.fact_online_sales_pyspark` as f
-LEFT JOIN `tu_proyecto.CONTOSO.dim_date` as d ON f.DateKey = d.DateKey
-LEFT JOIN `tu_proyecto.CONTOSO.dim_customer` as c ON f.CustomerKey = c.CustomerKey
-LEFT JOIN `tu_proyecto.CONTOSO.dim_geography` as g ON c.GeographyKey = g.GeographyKey
-LEFT JOIN `tu_proyecto.CONTOSO.dim_product` as p ON f.ProductKey = p.ProductKey
-LEFT JOIN `tu_proyecto.CONTOSO.dim_product_subcategory` as s ON s.ProductSubcategoryKey = p.ProductSubcategoryKey
-LEFT JOIN `tu_proyecto.CONTOSO.dim_product_category` as ca ON ca.ProductCategoryKey = s.ProductCategoryKey;
-📊 Visualización de Datos e Insights (Looker Studio)
-Se construyó un dashboard ejecutivo en modo oscuro conectado directamente a la vista de BigQuery, estructurado para responder preguntas clave del negocio.
+---
+ 
+### 3. Carga Eficiente de Dimensiones (BigQuery UI)
+Como buena práctica de optimización de costos en la nube (FinOps), se evitó el uso de clústeres para procesar tablas pequeñas y estáticas. Las dimensiones del modelo se ingirieron directamente a través de la interfaz nativa de BigQuery, aprovechando la detección automática de esquemas para:
+* `dim_customer`
+* `dim_product`
+* `dim_product_category` y `subcategory`
+* `dim_geography`
+* `dim_date`
 
-(Nota: Reemplaza este texto con la captura de pantalla de tu dashboard usando ![Dashboard](ruta_imagen.jpg))
+### 4. Modelado Analítico en el Data Warehouse (BigQuery)
+Con todas las tablas en el ecosistema, se implementó un modelo **Copo de Nieve (Snowflake)** que posteriormente fue aplanado en una **Vista OBT (One Big Table)**. Esta decisión técnica delega el procesamiento pesado (JOINs) a BigQuery, optimizando los tiempos de carga en la herramienta de BI. 
 
-Indicadores y Gráficos Principales:
+Además, se manejaron los valores huérfanos utilizando la función `COALESCE` para mantener la integridad visual del negocio:
 
-KPIs Globales: Seguimiento de Ingresos Totales, Unidades Vendidas y Países con Presencia.
+```sql
+SELECT f.*, d.CalendarYear, g.CityName, g.RegionCountryName, c.Gender, c.FirstName, c.LastName,p.ProductName, p.ProductDescription, s.ProductSubcategoryName, ca.ProductCategoryName
+FROM `personal-projects-497114.CONTOSO.fact_online_sales` as f
 
-Ticket Promedio: Métrica calculada dinámicamente (SUM(SalesAmount) / SUM(SalesQuantity)).
+LEFT JOIN `personal-projects-497114.CONTOSO.dim_date` as d
+ON f.DateKey = d.DateKey
 
-Distribución Geográfica: Mapa de burbujas destacando el volumen de ventas en EE. UU., Europa y Oceanía.
+LEFT JOIN `personal-projects-497114.CONTOSO.dim_customer` as c
+ON f.CustomerKey = c.CustomerKey
 
-Análisis Demográfico y de Catálogo: Gráficos de barras optimizados para lectura rápida comparando ventas por género y categoría.
+LEFT JOIN `personal-projects-497114.CONTOSO.dim_geography` as g
+ON c.GeographyKey = g.GeographyKey
 
-Tendencia Temporal: Análisis de estacionalidad mes a mes para detectar picos y caídas históricas.
+LEFT JOIN `personal-projects-497114.CONTOSO.dim_product` as p
+ON f.ProductKey = p.ProductKey
 
-🎯 Impacto y Conclusiones
-La arquitectura construida permite procesar grandes volúmenes de datos superando las limitaciones de herramientas locales.
+LEFT JOIN `personal-projects-497114.CONTOSO.dim_product_subcategory` as s
+ON s.ProductSubcategoryKey = p.ProductSubcategoryKey
 
-La implementación de una vista centralizada en BigQuery evitó acoplamientos costosos en Looker Studio, demostrando una sólida comprensión entre la capa de ingeniería de datos y la capa de negocio (BI).
+LEFT JOIN `personal-projects-497114.CONTOSO.dim_product_category` as ca
+ON ca.ProductCategoryKey = s.ProductCategoryKey
+```
+
+---
+
+## 📊 Visualización de Datos e Insights (Looker Studio)
+https://datastudio.google.com/reporting/04540e1a-1a1a-4928-b95f-935f6b1ee057
+Se construyó un dashboard ejecutivo en modo oscuro conectado directamente a la vista de BigQuery, estructurado para responder preguntas clave del negocio de manera inmediata.
+
+*<img width="896" height="673" alt="Dashboard-ventasOnline-Electronics" src="https://github.com/user-attachments/assets/8f629014-5f0a-4083-8dea-9f6986ce7db5" />
+*
+
+**Indicadores y Gráficos Principales:**
+* **KPIs Globales:** Seguimiento de Ingresos Totales, Unidades Vendidas y Países con Presencia.
+* **Ticket Promedio:** Métrica calculada dinámicamente (`SUM(SalesAmount) / SUM(SalesQuantity)`).
+* **Distribución Geográfica:** Mapa de burbujas destacando el volumen de ventas en EE. UU., Europa y Oceanía.
+* **Análisis Demográfico y de Catálogo:** Gráficos de barras optimizados para lectura rápida comparando ventas por género y categoría.
+* **Tendencia Temporal:** Análisis de estacionalidad mes a mes para detectar picos y caídas históricas.
+
+---
+
+## 🎯 Impacto y Conclusiones
+* La arquitectura construida permite procesar grandes volúmenes de datos superando ampliamente las limitaciones de herramientas de escritorio convencionales.
+* Evitar clústeres para tablas dimensionales redujo el consumo innecesario de cuotas.
+* La implementación de una vista centralizada en BigQuery evitó acoplamientos costosos en Looker Studio, demostrando una sólida comprensión técnica de las capas de datos y visualización (BI).
